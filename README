@@ -1,0 +1,37 @@
+Tine
+====
+
+Tine - Concatenation of tiny and nine get it haha
+
+Tine is a tiny (320 sloc) rio-esque window manager written in C ontop of Xlib. 
+It is controlled by X events and writing to the fifo it opens at /tmp/tine.
+
+A "tinectl" script is provided to automatically wrap any commands.
+
+CMDS :
+die - Kill tine
+sweep ... - Sweep rectangle and run a shell script after, e.g sweep urxvt.
+pick ... - The next window you click will be "picked". You can reference this
+window in future commands with the keyword "picked". Runs a specified shell
+script after picking is finished.
+m1, m2, m3 ... - Specifies a shell script to be ran after the respective mouse
+button is clicked on the root window outside of picking or sweeping.
+kill ... - Kills the specified window id, or pass "picked" to kill the last
+picked window.
+bordercol ... - Set border color to hex, e.g bordercol #FF0000. NOTE: if using
+tinectl, the hex string must be quoted, e.g. tinectl bordercol '#ff0000'.
+focusbordercol ... - set focused border color to hex. By default, it is equal
+to bordercol.
+sweepbgcol ... - Set the sweep box background color to hex. By default, it is
+equal to bordercol.
+borderwidth ... - Set border width to a positive denary int, e.g borderwidth 8.
+sloppyinput true/false - Setting it to true will make it so any window that is
+hovered over by the cursor will receive keyboard and mouse button inputs.
+sloppyraise true/false - Setting it to true will make it so any window that is
+hovered over by the cursor will be moved to the top.
+
+
+TODO :
+ - Add michaelforney's swc backend
+ - Add workspaces/tags
+ - Allow more than 1 tine process
