@@ -18,6 +18,9 @@ m1, m2, m3 ... - Specifies a shell script to be ran after the respective mouse
 button is clicked on the root window outside of picking or sweeping.
 kill ... - Kills the specified window id, or pass "picked" to kill the last
 picked window.
+reshape ... - Hides the specified window and starts sweeping. After sweeping,
+the previously hid window is resized to the swept geometry and remapped.
+hide/unhide ... - Hides/unhides the specified window.
 bordercol ... - Set border color to hex, e.g bordercol #FF0000. NOTE: if using
 tinectl, the hex string must be quoted, e.g. tinectl bordercol '#ff0000'.
 focusbordercol ... - set focused border color to hex. By default, it is equal
@@ -33,5 +36,4 @@ hovered over by the cursor will be moved to the top.
 
 TODO :
  - Add michaelforney's swc backend
- - Add workspaces/tags
  - Allow more than 1 tine process
