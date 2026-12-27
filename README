@@ -11,6 +11,7 @@ A "tinectl" script is provided to automatically wrap any commands.
 CMDS :
 die - Kill tine
 sweep ... - Sweep rectangle and run a shell script after, e.g sweep urxvt.
+move ... - Move the given window.
 pick ... - The next window you click will be "picked". You can reference this
 window in future commands with the keyword "picked". Runs a specified shell
 script after picking is finished.
