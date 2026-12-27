@@ -16,7 +16,7 @@
 #include <ctype.h>
 
 static struct {
-	int sloppyinput, sloppyraise, borderwidth, lazyborderclick;
+	int sloppyinput, sloppyraise, borderwidth;
 	unsigned long bordercol, focusbordercol, sweepbgcol;
 	char *m1, *m2, *m3, *bm3, *bm2, *bm1;
 } cfg = { .bordercol = -1, .focusbordercol = -1, .sweepbgcol = -1,
@@ -31,6 +31,7 @@ static void handlexevent(XEvent *ev);
 static void maprequest(XEvent *ev, int x, int y, int w, int h);
 static void notifyenter(XEvent *ev);
 static void buttonpress(XEvent *ev);
+static void buttonrelease(XEvent *ev);
 
 static void handletineevent(int fd);
 static void sweep(char *after, Window win);
@@ -43,7 +44,7 @@ static void focus(Window w);
 
 static int changecursor(int type); enum { Normal, Crosshair, Fleur };
 
-static void runsh(char *script);
+static pid_t runsh(char *script);
 
 static int xerror() {return 0;}
 
@@ -103,6 +104,7 @@ handlexevent(XEvent *ev) {
 				break;
 			case EnterNotify:	notifyenter(ev);	break;
 			case ButtonPress: 	buttonpress(ev);	break;
+			case ButtonRelease:	buttonrelease(ev); 	break;
 		}
 	} 
 }
@@ -131,44 +133,34 @@ notifyenter(XEvent *ev) {
 		XRaiseWindow(dpy, ev->xcrossing.window);
 	if(cfg.sloppyinput)
 		focus(ev->xcrossing.window);
-	if(!cfg.lazyborderclick) 
-		return;
 
-	if(ev->xcrossing.state & Button1Mask)
+	if((ev->xcrossing.state & Button1Mask) && cfg.bm1)
 		runsh(cfg.bm1);
-	else if(ev->xcrossing.state & Button2Mask)
+	else if((ev->xcrossing.state & Button2Mask) && cfg.bm2)
 		runsh(cfg.bm2);
-	else if(ev->xcrossing.state & Button3Mask)
+	else if((ev->xcrossing.state & Button3Mask) && cfg.bm3)
 		runsh(cfg.bm3);
 }
 
 static void
-buttonpress(XEvent *ev) { /* it has grown quite ugly */
+buttonpress(XEvent *ev) {
 	if(ev->xbutton.subwindow != 0) {	
-		XWindowAttributes a;
-		XGetWindowAttributes(dpy, ev->xbutton.subwindow, &a);
-
-		if(cfg.borderwidth && (ev->xbutton.x < 0 || ev->xbutton.y < 0
-		|| ev->xbutton.x >= a.width || ev->xbutton.y >= a.height)) {	
-			switch(ev->xbutton.button) {
-				case Button1:   runsh(cfg.bm1);      break;
-				case Button2:   runsh(cfg.bm2);      break;
-				case Button3:   runsh(cfg.bm3);      break;
-			}
-		}
-
 		focus(ev->xbutton.subwindow);
 		XRaiseWindow(dpy, ev->xbutton.subwindow);
 		XAllowEvents(dpy, ReplayPointer, ev->xbutton.time);
 		return;
 	}
 
+	XAllowEvents(dpy, AsyncPointer, ev->xbutton.time);
+}
+
+static void 
+buttonrelease(XEvent *ev) {
 	switch(ev->xbutton.button) {
 		case Button1:   runsh(cfg.m1);      break;
 		case Button2:   runsh(cfg.m2);      break;
 		case Button3:   runsh(cfg.m3);      break;
 	}
-	XAllowEvents(dpy, AsyncPointer, ev->xbutton.time);
 }
 
 static void
@@ -183,70 +175,48 @@ handletineevent(int fd) {
 	while(len > 0 && isspace(buf[len - 1])) len--;
 	buf[len] = '\0';
 
-	if(!strncmp(buf, "die", 3)) exit(0);
+	char *arg = strchr(buf, ' ');
+	if(arg) {
+		*arg = '\0';
+		arg++;
+	};
 
-	else if(len < 4) {close(in); return;}
-	else if(!strncmp(buf,"m1",2)) {free(cfg.m1); cfg.m1 = strdup(buf + 3);}
-	else if(!strncmp(buf,"m2",2)) {free(cfg.m2); cfg.m2 = strdup(buf + 3);}
-	else if(!strncmp(buf,"m3",2)) {free(cfg.m3); cfg.m3 = strdup(buf + 3);}
-	else if(!strncmp(buf,"pick",4)) dprintf(in, "%lu\n", pick());
-	
-	else if(len < 6) {close(in); return;}
-	else if(!strncmp(buf,"kill",4)) 
-		XDestroyWindow(dpy, strtoul(buf + 5, 0, 10));
-	else if(!strncmp(buf,"hide",4)) 
-		XUnmapWindow(dpy, strtoul(buf + 5, 0, 10));
-	else if(!strncmp(buf,"move",4)) move(strtoul(buf + 5, 0, 10), -1, -1);
+	if(!strcmp(buf, "die")) exit(0);
+	else if(!strcmp(buf, "pick")) dprintf(in, "%lu\n", pick());
+	else if(!strcmp(buf, "lastfocused")) dprintf(in, "%lu\n", focused);	
+	else if(!strcmp(buf, "lastentered")) dprintf(in, "%lu\n", entered);	
 
-	else if(len < 7) {close(in); return;}
-	else if(!strncmp(buf,"sweep ",6)) sweep(buf + 6, 0);	
-
-	else if(len < 9) {close(in); return;}
-	else if(!strncmp(buf,"unhide",6)) 
-		XMapWindow(dpy, strtoul(buf + 7, 0, 10));
-	else if(!strncmp(buf,"reshape",7)) {
+	else if(!arg) {close(in); return;}
+	else if(!strcmp(buf, "m1")) {free(cfg.m1); cfg.m1 = strdup(arg);}
+	else if(!strcmp(buf, "m2")) {free(cfg.m2); cfg.m2 = strdup(arg);}
+	else if(!strcmp(buf,"m3")) {free(cfg.m3); cfg.m3 = strdup(arg);}
+	else if(!strcmp(buf, "kill")) XDestroyWindow(dpy, strtoul(arg, 0, 10));
+	else if(!strcmp(buf, "hide")) XUnmapWindow(dpy, strtoul(arg, 0, 10));
+	else if(!strcmp(buf, "move")) move(strtoul(arg, 0, 10), -1, -1);
+	else if(!strcmp(buf,"sweep")) {close(in); sweep(arg, 0); return;}
+	else if(!strcmp(buf, "unhide")) XMapWindow(dpy, strtoul(arg, 0, 10));
+	else if(!strcmp(buf, "reshape")) {
 		XWindowAttributes a;
-		if(!XGetWindowAttributes(dpy, strtoul(buf + 8, 0, 10), &a))
+		if(!XGetWindowAttributes(dpy, strtoul(arg, 0, 10), &a))
 			{close(in); return;};
-
-			XUnmapWindow(dpy, strtoul(buf + 8, 0, 10));
-			sweep(0, strtoul(buf + 8, 0, 10));
-	} else if(!strncmp(buf,"borderm1",8)) 
-		{free(cfg.bm1); cfg.bm1 = strdup(buf + 9);}
-	else if(!strncmp(buf,"borderm2",8)) 
-		{free(cfg.bm2); cfg.bm2 = strdup(buf + 9);}
-	else if(!strncmp(buf,"borderm3",8)) 
-		{free(cfg.bm3); cfg.bm3 = strdup(buf + 9);}
-
-	else if(len < 11) {close(in); return;}
-	else if(!strncmp(buf,"borderwidth",10)) 
-		cfg.borderwidth = atoi(buf + 11); 
-	else if(!strncmp(buf,"lastfocused",11)) dprintf(in, "%lu\n", focused);	
-	else if(!strncmp(buf,"lastentered",11)) dprintf(in, "%lu\n", entered);	
-
-	else if(len < 15) {close(in); return;}
-	else if(!strncmp(buf,"lazyborderclick",15)) {
-		if(!strncmp(buf+16,"true",4)) cfg.lazyborderclick = 1;
-		else if(!strncmp(buf+16,"false",5)) cfg.lazyborderclick = 0;
-	}
-
-	else if(len < 16) {close(in); return;}
-	else if(!strncmp(buf,"sloppyinput",11)) {
-		if(!strncmp(buf+12,"true",4)) cfg.sloppyinput = 1;
-		else if(!strncmp(buf+12,"false",5)) cfg.sloppyinput = 0;
-	} else if(!strncmp(buf,"sloppyraise",11)) {
-		if(!strncmp(buf+12,"true",4)) cfg.sloppyraise = 1;
-		else if(!strncmp(buf+12,"false",5)) cfg.sloppyraise = 0;
-	}
-
-	else if(len < 17) {close(in); return;}
-	else if(!strncmp(buf,"bordercol",9)) cfg.bordercol = takecol(buf + 10);
-	else if(!strncmp(buf,"sweepbgcol",10)) 
-		cfg.sweepbgcol = takecol(buf + 11);
-
-	else if(len < 22) {close(in); return;}
-	else if(!strncmp(buf,"focusbordercol",14)) 
-		cfg.focusbordercol = takecol(buf + 15);
+			sweep(0, strtoul(arg, 0, 10));
+	} else if(!strcmp(buf, "enterm1")) 
+		{free(cfg.bm1); cfg.bm1 = strdup(arg);}
+	else if(!strcmp(buf, "enterm2"))
+		{free(cfg.bm2); cfg.bm2 = strdup(arg);}
+	else if(!strcmp(buf, "enterm3")) 
+		{free(cfg.bm3); cfg.bm3 = strdup(arg);}
+	else if(!strcmp(buf, "borderwidth")) cfg.borderwidth = atoi(arg); 
+	else if(!strcmp(buf,"sloppyinput")) {
+		if(!strcmp(arg, "true")) cfg.sloppyinput = 1;
+		else if(!strcmp(arg, "false")) cfg.sloppyinput = 0;
+	} else if(!strcmp(buf, "sloppyraise")) {
+		if(!strcmp(arg, "true")) cfg.sloppyraise = 1;
+		else if(!strcmp(arg, "false")) cfg.sloppyraise = 0;
+	} else if(!strcmp(buf, "bordercol")) cfg.bordercol = takecol(arg);
+	else if(!strcmp(buf,"sweepbgcol")) cfg.sweepbgcol = takecol(arg);
+	else if(!strcmp(buf, "focusbordercol")) 
+		cfg.focusbordercol = takecol(arg);
 
 	close(in);
 }
@@ -256,11 +226,15 @@ sweep(char *after, Window win) {
 	if(changecursor(Crosshair))
 		return;
 	
-	int sweeping = 0, x, y, w, h, sx, sy;
+	if(win) XUnmapWindow(dpy, win);	
 
+	int sweeping = 0, x, y, w, h, sx, sy;
+	
 	Window sweepbox = XCreateSimpleWindow(dpy, root,
 			0, 0, 1, 1, 0, 0, cfg.sweepbgcol);
 	
+	pid_t pid = runsh(after);	
+
 	XEvent ev;
 	for(;;) {
 		XMaskEvent(dpy, ButtonPressMask | PointerMotionMask
@@ -294,32 +268,32 @@ sweep(char *after, Window win) {
 			break;
 	}
 
-	if(w >= 20 && h >= 20) {
-		if(!after && win)
-			XSendEvent(dpy, root, 0, SubstructureRedirectMask,
-				&(XEvent){ .xmaprequest = {
-					.type = MapRequest,
-					.display = dpy,
-					.parent = root,
-					.window = win
-				}});
-					
-		else if(after) runsh(after);
+	if(w < 20 || h < 20) {
+		if(pid > 0) kill(-pid, SIGTERM);
+		XMapWindow(dpy, win);
+		goto die;
+	}
 
-		for(;;) {
-			XMaskEvent(dpy, SubstructureRedirectMask 
+	if(win) {
+		maprequest(&(XEvent){.xmaprequest.window=win},x,y,w,h);
+		goto die;
+	}
+
+	for(;;) {
+		XMaskEvent(dpy, SubstructureRedirectMask 
 				| ButtonPressMask, &ev);
 
-			if(ev.type == ButtonPress)
-				break;
-			else if(ev.type == MapRequest && 
-			ev.xmaprequest.window != sweepbox) {
-				maprequest(&ev, x, y, w, h);
-				break;
-			}
+		if(ev.type == ButtonPress) {
+			if(pid > 0) kill(-pid, SIGTERM);	
+			break;
+		} else if(ev.type == MapRequest && 
+				ev.xmaprequest.window != sweepbox) {
+			maprequest(&ev, x, y, w, h);
+			break;
 		}
-	} else if(!after && win) XMapWindow(dpy, win);
+	}
 
+die:
 	changecursor(Normal);
 	XDestroyWindow(dpy, sweepbox);
 }
@@ -429,14 +403,16 @@ changecursor(int type) {
 	return 0;
 }
 
-static void
+static pid_t
 runsh(char *script) {
-	if(!script || fork() != 0)
-		return;
-	if(dpy)
-		close(ConnectionNumber(dpy));
+	pid_t pid = -1;
+	if(script && (pid = fork()) == 0) {
+		if(dpy) close(ConnectionNumber(dpy));
 
-	setsid();
-	execl("/bin/sh", "sh", "-c", script, (char *)0); 
-	_exit(1);
+		setsid();
+		execl("/bin/sh", "sh", "-c", script, (char *)0); 
+		_exit(1);
+	}
+
+	return pid;
 }
