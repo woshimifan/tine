@@ -9,6 +9,8 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <signal.h>
 #include <poll.h>
 #include <ctype.h>
@@ -22,13 +24,7 @@ static struct {
 	.m1 = 0, .m2 = 0, .m3 = 0, .bm1 = 0, .bm2 = 0, .bm3 = 0};
 
 static Display *dpy;
-/* the addition of entered has caused me a little discontent, kindof because of
-   this global but also because of the newfound boilerplate in handletineevent.
-   a good way to solve this would probably be to use a pipe instead of a fifo,
-   because then we could just return a window id for picked and ignore it
-   ourselves, and add a 'lastentered' command to return entered and otherwise
-   ignore it. same with focus. todo switch to a pipe? */
-static Window root, entered;
+static Window root, entered, focused;
 static int screen;
 
 static void handlexevent(XEvent *ev);
@@ -36,9 +32,9 @@ static void maprequest(XEvent *ev, int x, int y, int w, int h);
 static void notifyenter(XEvent *ev);
 static void buttonpress(XEvent *ev);
 
-static int handletineevent(int fd);
+static void handletineevent(int fd);
 static void sweep(char *after, Window win);
-static Window pick(char *after);
+static Window pick(void);
 static void move(Window w, int sx, int sy);
 static unsigned long takecol(char *str);
 
@@ -62,18 +58,13 @@ main(void) {
 	
 	screen = DefaultScreen(dpy);
 	root = RootWindow(dpy, screen);
-	int xfd = ConnectionNumber(dpy), fifofd;
+	int xfd = ConnectionNumber(dpy);
+	int sockfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	struct sockaddr_un a = {.sun_family = AF_UNIX, .sun_path = "/tmp/tine"};
 
 	unlink("/tmp/tine");
-	if(mkfifo("/tmp/tine", 0600)) {
-		fprintf(stderr, "could not create fifo at /tmp/tine");
-		exit(1);
-	}
-	if((fifofd = open("/tmp/tine", 
-	O_RDONLY | O_NONBLOCK | O_CLOEXEC)) == -1) {
-		fprintf(stderr, "could not open fifo at /tmp/tine");
-		exit(1);
-	}
+	bind(sockfd, (struct sockaddr *)&a, sizeof(a));
+	listen(sockfd, 5);
 
 	signal(SIGCHLD, SIG_IGN);
 	XSelectInput(dpy, root, SubstructureRedirectMask);
@@ -93,11 +84,12 @@ main(void) {
 	XEvent ev;
 	for(;;) {
 		handlexevent(&ev);
-		fifofd = handletineevent(fifofd);
-		
+		handletineevent(sockfd);
+		XFlush(dpy);		
+	
 		poll((struct pollfd[2]){
 			{.fd = xfd, .events = POLLIN},
-			{.fd = fifofd, .events = POLLIN}}, 2, -1);
+			{.fd = sockfd, .events = POLLIN}}, 2, -1);
 	}
 }
 
@@ -179,70 +171,46 @@ buttonpress(XEvent *ev) { /* it has grown quite ugly */
 	XAllowEvents(dpy, AsyncPointer, ev->xbutton.time);
 }
 
-static int
+static void
 handletineevent(int fd) {
-	if(fd < 0)
-		return 0;
+	int in = accept(fd, 0, 0);
+	if(in < 0) return;	
 
-	static Window picked;
 	static char buf[4096];
-	int len = read(fd, buf, sizeof(buf) - 1);
-
-	if(len <= 0) {
-		close(fd);
-		return open("/tmp/tine", O_RDONLY | O_NONBLOCK | O_CLOEXEC); 
-	}
-
+	int len = read(in, buf, sizeof(buf) - 1);
+	if(len <= 0) { close(in); return; };
+	
 	while(len > 0 && isspace(buf[len - 1])) len--;
 	buf[len] = '\0';
 
 	if(!strncmp(buf, "die", 3)) exit(0);
 
-	else if(len < 4) return fd;
+	else if(len < 4) {close(in); return;}
 	else if(!strncmp(buf,"m1",2)) {free(cfg.m1); cfg.m1 = strdup(buf + 3);}
 	else if(!strncmp(buf,"m2",2)) {free(cfg.m2); cfg.m2 = strdup(buf + 3);}
 	else if(!strncmp(buf,"m3",2)) {free(cfg.m3); cfg.m3 = strdup(buf + 3);}
-	else if(!strncmp(buf,"pick",4)) 
-		if(len > 5) picked = pick(buf + 5); else picked = pick(0);
+	else if(!strncmp(buf,"pick",4)) dprintf(in, "%lu\n", pick());
 	
-	else if(len < 6) return fd;
-	else if(!strncmp(buf,"kill",4)) {
-		if(strstr(buf, "picked")) XDestroyWindow(dpy, picked);
-		if(strstr(buf, "entered")) XDestroyWindow(dpy, entered);
-		else XDestroyWindow(dpy, strtoul(buf + 5, 0, 10));
-	} else if(!strncmp(buf,"hide",4)) {
-		if(strstr(buf, "picked")) XUnmapWindow(dpy, picked);
-		if(strstr(buf, "entered")) XUnmapWindow(dpy, entered);
-		else XUnmapWindow(dpy, strtoul(buf + 5, 0, 10));
-	} else if(!strncmp(buf,"move",4)) {
-		if(strstr(buf, "picked")) move(picked, -1, -1);
-		else if(strstr(buf, "entered")) move(entered, -1, -1);
-		else move(strtoul(buf + 5, 0, 10), -1, -1);
-	}
+	else if(len < 6) {close(in); return;}
+	else if(!strncmp(buf,"kill",4)) 
+		XDestroyWindow(dpy, strtoul(buf + 5, 0, 10));
+	else if(!strncmp(buf,"hide",4)) 
+		XUnmapWindow(dpy, strtoul(buf + 5, 0, 10));
+	else if(!strncmp(buf,"move",4)) move(strtoul(buf + 5, 0, 10), -1, -1);
 
-	else if(len < 7) return fd;
+	else if(len < 7) {close(in); return;}
 	else if(!strncmp(buf,"sweep ",6)) sweep(buf + 6, 0);	
 
-	else if(len < 9) return fd;
-	else if(!strncmp(buf,"unhide",6)) {
-		if(strstr(buf, "picked")) XMapWindow(dpy, picked);
-		if(strstr(buf, "entered")) XMapWindow(dpy, entered);
-		else XMapWindow(dpy, strtoul(buf + 7, 0, 10));
-	} else if(!strncmp(buf,"reshape",7)) {
-		if(strstr(buf, "picked")) { 
-			XUnmapWindow(dpy, picked);
-			sweep(0, picked); 
-		} else if(strstr(buf, "entered")) { 
-			XUnmapWindow(dpy, entered);
-			sweep(0, entered);
-		} else {
-			XWindowAttributes a;
-			if(!XGetWindowAttributes(dpy, 
-			strtoul(buf + 8, 0, 10), &a)) return fd;
+	else if(len < 9) {close(in); return;}
+	else if(!strncmp(buf,"unhide",6)) 
+		XMapWindow(dpy, strtoul(buf + 7, 0, 10));
+	else if(!strncmp(buf,"reshape",7)) {
+		XWindowAttributes a;
+		if(!XGetWindowAttributes(dpy, strtoul(buf + 8, 0, 10), &a))
+			{close(in); return;};
 
 			XUnmapWindow(dpy, strtoul(buf + 8, 0, 10));
 			sweep(0, strtoul(buf + 8, 0, 10));
-		}
 	} else if(!strncmp(buf,"borderm1",8)) 
 		{free(cfg.bm1); cfg.bm1 = strdup(buf + 9);}
 	else if(!strncmp(buf,"borderm2",8)) 
@@ -250,17 +218,19 @@ handletineevent(int fd) {
 	else if(!strncmp(buf,"borderm3",8)) 
 		{free(cfg.bm3); cfg.bm3 = strdup(buf + 9);}
 
-	else if(len < 11) return fd;
+	else if(len < 11) {close(in); return;}
 	else if(!strncmp(buf,"borderwidth",10)) 
 		cfg.borderwidth = atoi(buf + 11); 
-	
-	else if(len < 15) return fd;
+	else if(!strncmp(buf,"lastfocused",11)) dprintf(in, "%lu\n", focused);	
+	else if(!strncmp(buf,"lastentered",11)) dprintf(in, "%lu\n", entered);	
+
+	else if(len < 15) {close(in); return;}
 	else if(!strncmp(buf,"lazyborderclick",15)) {
 		if(!strncmp(buf+16,"true",4)) cfg.lazyborderclick = 1;
 		else if(!strncmp(buf+16,"false",5)) cfg.lazyborderclick = 0;
 	}
 
-	else if(len < 16) return fd;
+	else if(len < 16) {close(in); return;}
 	else if(!strncmp(buf,"sloppyinput",11)) {
 		if(!strncmp(buf+12,"true",4)) cfg.sloppyinput = 1;
 		else if(!strncmp(buf+12,"false",5)) cfg.sloppyinput = 0;
@@ -269,16 +239,16 @@ handletineevent(int fd) {
 		else if(!strncmp(buf+12,"false",5)) cfg.sloppyraise = 0;
 	}
 
-	else if(len < 17) return fd;
+	else if(len < 17) {close(in); return;}
 	else if(!strncmp(buf,"bordercol",9)) cfg.bordercol = takecol(buf + 10);
 	else if(!strncmp(buf,"sweepbgcol",10)) 
 		cfg.sweepbgcol = takecol(buf + 11);
 
-	else if(len < 22) return fd;
+	else if(len < 22) {close(in); return;}
 	else if(!strncmp(buf,"focusbordercol",14)) 
 		cfg.focusbordercol = takecol(buf + 15);
 
-	return fd;
+	close(in);
 }
 
 static void
@@ -355,18 +325,12 @@ sweep(char *after, Window win) {
 }
 
 static Window
-pick(char *after) {
+pick(void) {
 	if(changecursor(Crosshair))
 		return 0; 
 	
 	XEvent ev;
-	for(;;) {
-		XMaskEvent(dpy, ButtonPressMask, &ev);
-		if(ev.xbutton.subwindow) {
-			runsh(after);
-			break;
-		} else break;
-	}
+	XMaskEvent(dpy, ButtonPressMask, &ev);
 	
 	changecursor(Normal);
 	return ev.xbutton.subwindow;
@@ -424,15 +388,13 @@ center(Window window) {
 
 static void
 focus(Window window) {
-	static Window last = 0;	
-
-	if(window == last || window == root || !window)
+	if(window == focused || window == root || !window)
 		return;
 
 	XSetWindowBorder(dpy, window, cfg.focusbordercol);
-	XSetWindowBorder(dpy, last, cfg.bordercol);
+	XSetWindowBorder(dpy, focused, cfg.bordercol);
 	XSetInputFocus(dpy, window, RevertToParent, CurrentTime);
-	last = window;
+	focused = window;
 }
 
 static int

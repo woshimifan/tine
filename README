@@ -3,22 +3,21 @@ Tine
 
 Tine - Concatenation of tiny and nine get it haha
 
-Tine is a tiny (320 sloc) rio-esque window manager written in C ontop of Xlib. 
-It is controlled by X events and writing to the fifo it opens at /tmp/tine.
+Tine is a tiny (350 sloc) rio-esque window manager written in C ontop of Xlib. 
+It is controlled by X events and writing to the socket it opens at /tmp/tine.
 
-A "tinectl" script is provided to automatically wrap any commands.
+A "tinectl" script is provided. It depends on openBSD netcat.
 
 CMDS :
-die - Kill tine
-sweep ... - Sweep rectangle and run a shell script after, e.g sweep urxvt.
-move ... - Move the given window.
-pick ... - The next window you click will be "picked". You can reference this
-window in future commands with the keyword "picked". Runs a specified shell
-script after picking is finished.
+die - Kill tine.
+pick - The next clicked will have it's window id returned.
+lastfocused - Returns the last focused window.
+lastentered - Returns the last entered window.
 m1, m2, m3 ... - Specifies a shell script to be ran after the respective mouse
 button is clicked on the root window outside of picking or sweeping.
-kill ... - Kills the specified window id, or pass "picked" to kill the last
-picked window.
+kill ... - Kills the specified window id.
+sweep ... - Sweep rectangle and run a shell script after, e.g sweep urxvt.
+move ... - Move the given window.
 reshape ... - Hides the specified window and starts sweeping. After sweeping,
 the previously hid window is resized to the swept geometry and remapped.
 hide/unhide ... - Hides/unhides the specified window.
