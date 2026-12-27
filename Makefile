@@ -3,7 +3,7 @@
 
 CC = cc
 PREFIX = /usr/local
-CFLAGS = -Wall
+CFLAGS = -Wall -std=c99 -D_POSIX_C_SOURCE=200809L
 LDLIBS = -lX11
 
 all: tine
