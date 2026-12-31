@@ -16,15 +16,15 @@
 #include <ctype.h>
 
 static struct {
-	int sloppyinput, sloppyraise, borderwidth;
+	int borderwidth;
 	unsigned long bordercol, focusbordercol, sweepbgcol;
-	char *m1, *m2, *m3, *bm3, *bm2, *bm1;
+	char *m1, *m2, *m3, *em3, *em2, *em1, *wm1, *wm2, *wm3, *enter;
 } cfg = { .bordercol = -1, .focusbordercol = -1, .sweepbgcol = -1,
-	.sloppyinput = 0, .sloppyraise = 0, .borderwidth = 0,
-	.m1 = 0, .m2 = 0, .m3 = 0, .bm1 = 0, .bm2 = 0, .bm3 = 0};
+	.borderwidth = 0, .m1 = 0, .m2 = 0, .m3 = 0, .em1 = 0, .em2 = 0, 
+	.em3 = 0, .enter = 0, .wm1 = 0, .wm2 = 0, .wm3 = 0};
 
 static Display *dpy;
-static Window root, entered, focused;
+static Window root, entered, focused, raised;
 static int screen;
 
 static void handlexevent(XEvent *ev);
@@ -39,12 +39,16 @@ static Window pick(void);
 static void move(Window w, int sx, int sy);
 static unsigned long takecol(char *str);
 
-static void center(Window w);
-static void focus(Window w);
+static void centerwin(Window w);
+static void focuswin(Window w);
+static inline void raisewin(Window w) {raised = w; XRaiseWindow(dpy, w);}
 
+static void grabbuttons(Window w);
+static void ungrabbuttons(Window w);
 static int changecursor(int type); enum { Normal, Crosshair, Fleur };
 
 static pid_t runsh(char *script);
+static void eprint(int n, char *str) {fprintf(stderr, "%s", str); exit(n);}
 
 static int xerror() {return 0;}
 
@@ -52,10 +56,7 @@ int
 main(void) {
 	XSetErrorHandler(xerror);
 	
-	if(!(dpy = XOpenDisplay(0))) {
-		fprintf(stderr, "cannot open dpy\n");
-		exit(1);
-	}		
+	if(!(dpy = XOpenDisplay(0))) eprint(1, "cannot open display\n");
 	
 	screen = DefaultScreen(dpy);
 	root = RootWindow(dpy, screen);
@@ -68,20 +69,14 @@ main(void) {
 	listen(sockfd, 5);
 
 	signal(SIGCHLD, SIG_IGN);
-	XSelectInput(dpy, root, SubstructureRedirectMask);
 
-	XGrabButton(dpy, Button1, AnyModifier, root, True, 
-			ButtonPressMask | PointerMotionMask | ButtonReleaseMask,
-			GrabModeSync, GrabModeAsync, 0, 0);
-	XGrabButton(dpy, Button2, AnyModifier, root, True, 
-			ButtonPressMask | PointerMotionMask | ButtonReleaseMask,
-			GrabModeSync, GrabModeAsync, 0, 0);
-	XGrabButton(dpy, Button3, AnyModifier, root, True, 
-			ButtonPressMask | PointerMotionMask | ButtonReleaseMask,
-			GrabModeSync, GrabModeAsync, 0, 0);
+	XSelectInput(dpy, root, SubstructureRedirectMask | ButtonPressMask 
+	| ButtonReleaseMask | EnterWindowMask | OwnerGrabButtonMask);
+	entered = root;
 
-	changecursor(Normal);
-	
+	changecursor(Normal);	
+	grabbuttons(root);
+
 	XEvent ev;
 	for(;;) {
 		handlexevent(&ev);
@@ -99,9 +94,7 @@ handlexevent(XEvent *ev) {
 	while (XPending(dpy)) {
 		XNextEvent(dpy, ev);
 		switch(ev->type) {
-			case MapRequest:        
-				maprequest(ev, 0, 0, 0, 0);		
-				break;
+			case MapRequest:	maprequest(ev,0,0,0,0);	break;
 			case EnterNotify:	notifyenter(ev);	break;
 			case ButtonPress: 	buttonpress(ev);	break;
 			case ButtonRelease:	buttonrelease(ev); 	break;
@@ -112,55 +105,58 @@ handlexevent(XEvent *ev) {
 static void
 maprequest(XEvent *ev, int x, int y, int w, int h) {
 	Window win = ev->xmaprequest.window;
-	XSelectInput(dpy, win, StructureNotifyMask | EnterWindowMask);
+		
+	XWindowAttributes a;
+	if(!XGetWindowAttributes(dpy, win, &a)) return;
 
+	XSelectInput(dpy, win, StructureNotifyMask | EnterWindowMask 
+	| ButtonPressMask);
 	XSetWindowBorderWidth(dpy, win, cfg.borderwidth);
-	focus(win);
-	
+	XSetWindowBorder(dpy, win, cfg.bordercol);		
+
 	if(x && y && w && h)
 		XMoveResizeWindow(dpy, win, x, y, w, h);
-	else
-		center(win);
-
+	else {
+		if(a.width < 20) w = 20; else w = a.width;
+		if(a.height < 20) h = 20; else h = a.height;
+		if(a.x + a.y == 0) centerwin(win);
+	}	
+	
 	XMapWindow(dpy, win);
+	grabbuttons(win);
+	focuswin(win);
 }
 
 static void
 notifyenter(XEvent *ev) {
+	Window last = entered;
 	entered = ev->xcrossing.window;
-
-	if(cfg.sloppyraise)
-		XRaiseWindow(dpy, ev->xcrossing.window);
-	if(cfg.sloppyinput)
-		focus(ev->xcrossing.window);
-
-	if((ev->xcrossing.state & Button1Mask) && cfg.bm1)
-		runsh(cfg.bm1);
-	else if((ev->xcrossing.state & Button2Mask) && cfg.bm2)
-		runsh(cfg.bm2);
-	else if((ev->xcrossing.state & Button3Mask) && cfg.bm3)
-		runsh(cfg.bm3);
+	focuswin(entered);
+	if((ev->xcrossing.state & Button1Mask) && cfg.em1 && last == root)
+		runsh(cfg.em1);
+	else if((ev->xcrossing.state & Button2Mask) && cfg.em2 && last == root)
+		runsh(cfg.em2);
+	else if((ev->xcrossing.state & Button3Mask) && cfg.em3 && last == root)
+		runsh(cfg.em3);
+	else runsh(cfg.enter);
 }
 
-static void
-buttonpress(XEvent *ev) {
-	if(ev->xbutton.subwindow != 0) {	
-		focus(ev->xbutton.subwindow);
-		XRaiseWindow(dpy, ev->xbutton.subwindow);
-		XAllowEvents(dpy, ReplayPointer, ev->xbutton.time);
-		return;
-	}
-
-	XAllowEvents(dpy, AsyncPointer, ev->xbutton.time);
+static void 
+buttonpress(XEvent *ev) { /* thanks to berrywm for showing how to do this */
+	if(ev->xbutton.button == Button1 && cfg.wm1) runsh(cfg.wm1);
+	else if(ev->xbutton.button == Button3 && cfg.wm2) runsh(cfg.wm2);
+	else if(ev->xbutton.button == Button2 && cfg.wm3) runsh(cfg.wm3);
+	
+	ungrabbuttons(ev->xbutton.subwindow);
+	XAllowEvents(dpy, ReplayPointer, CurrentTime);
+	grabbuttons(ev->xbutton.subwindow);
 }
 
 static void 
 buttonrelease(XEvent *ev) {
-	switch(ev->xbutton.button) {
-		case Button1:   runsh(cfg.m1);      break;
-		case Button2:   runsh(cfg.m2);      break;
-		case Button3:   runsh(cfg.m3);      break;
-	}
+	if(ev->xbutton.button == Button1)  runsh(cfg.m1);
+	if(ev->xbutton.button == Button2)  runsh(cfg.m2);
+	if(ev->xbutton.button == Button3)  runsh(cfg.m3);
 }
 
 static void
@@ -185,11 +181,18 @@ handletineevent(int fd) {
 	else if(!strcmp(buf, "pick")) dprintf(in, "%lu\n", pick());
 	else if(!strcmp(buf, "lastfocused")) dprintf(in, "%lu\n", focused);	
 	else if(!strcmp(buf, "lastentered")) dprintf(in, "%lu\n", entered);	
+	else if(!strcmp(buf, "lastraised")) dprintf(in, "%lu\n", raised);	
 
 	else if(!arg) {close(in); return;}
+	else if(!strcmp(buf, "center")) centerwin(strtoul(arg, 0, 10));
+	else if(!strcmp(buf, "focus")) focuswin(strtoul(arg, 0, 10));
+	else if(!strcmp(buf, "raise")) raisewin(strtoul(arg, 0, 10));
 	else if(!strcmp(buf, "m1")) {free(cfg.m1); cfg.m1 = strdup(arg);}
 	else if(!strcmp(buf, "m2")) {free(cfg.m2); cfg.m2 = strdup(arg);}
 	else if(!strcmp(buf,"m3")) {free(cfg.m3); cfg.m3 = strdup(arg);}
+	else if(!strcmp(buf,"windowm1")) {free(cfg.wm1); cfg.wm1 = strdup(arg);}
+	else if(!strcmp(buf,"windowm2")) {free(cfg.wm2); cfg.wm2 = strdup(arg);}
+	else if(!strcmp(buf,"windowm3")) {free(cfg.wm3); cfg.wm3 = strdup(arg);}
 	else if(!strcmp(buf, "kill")) XDestroyWindow(dpy, strtoul(arg, 0, 10));
 	else if(!strcmp(buf, "hide")) XUnmapWindow(dpy, strtoul(arg, 0, 10));
 	else if(!strcmp(buf, "move")) move(strtoul(arg, 0, 10), -1, -1);
@@ -201,19 +204,15 @@ handletineevent(int fd) {
 			{close(in); return;};
 			sweep(0, strtoul(arg, 0, 10));
 	} else if(!strcmp(buf, "enterm1")) 
-		{free(cfg.bm1); cfg.bm1 = strdup(arg);}
+		{free(cfg.em1); cfg.em1 = strdup(arg);}
 	else if(!strcmp(buf, "enterm2"))
-		{free(cfg.bm2); cfg.bm2 = strdup(arg);}
+		{free(cfg.em2); cfg.em2 = strdup(arg);}
 	else if(!strcmp(buf, "enterm3")) 
-		{free(cfg.bm3); cfg.bm3 = strdup(arg);}
+		{free(cfg.em3); cfg.em3 = strdup(arg);}
+	else if(!strcmp(buf, "enter")) 
+		{free(cfg.enter); cfg.enter = strdup(arg);}
 	else if(!strcmp(buf, "borderwidth")) cfg.borderwidth = atoi(arg); 
-	else if(!strcmp(buf,"sloppyinput")) {
-		if(!strcmp(arg, "true")) cfg.sloppyinput = 1;
-		else if(!strcmp(arg, "false")) cfg.sloppyinput = 0;
-	} else if(!strcmp(buf, "sloppyraise")) {
-		if(!strcmp(arg, "true")) cfg.sloppyraise = 1;
-		else if(!strcmp(arg, "false")) cfg.sloppyraise = 0;
-	} else if(!strcmp(buf, "bordercol")) cfg.bordercol = takecol(arg);
+	else if(!strcmp(buf, "bordercol")) cfg.bordercol = takecol(arg);
 	else if(!strcmp(buf,"sweepbgcol")) cfg.sweepbgcol = takecol(arg);
 	else if(!strcmp(buf, "focusbordercol")) 
 		cfg.focusbordercol = takecol(arg);
@@ -253,19 +252,14 @@ sweep(char *after, Window win) {
 			w = abs(sx - ev.xmotion.x_root);
 			h = abs(sy - ev.xmotion.y_root);
 
-			if(w < 1)
-				w = 1;
-			if(h < 1)
-				h = 1;
+			if(w < 1) w = 1;
+			if(h < 1) h = 1;
 
-			if(ev.xmotion.x_root < sx)
-				x = sx - w;
-			if(ev.xmotion.y_root < sy)
-				y = sy - h;
+			if(ev.xmotion.x_root < sx) x = sx - w;
+			if(ev.xmotion.y_root < sy) y = sy - h;
 
 			XMoveResizeWindow(dpy, sweepbox, x, y, w, h);
-		} else if(ev.type == ButtonRelease && sweeping)
-			break;
+		} else if(ev.type == ButtonRelease && sweeping) break;
 	}
 
 	if(w < 20 || h < 20) {
@@ -299,12 +293,11 @@ die:
 }
 
 static Window
-pick(void) {
-	if(changecursor(Crosshair))
-		return 0; 
+pick(void) { 
+	if(changecursor(Crosshair)) return 0; 
 	
 	XEvent ev;
-	XMaskEvent(dpy, ButtonPressMask, &ev);
+	XMaskEvent(dpy, ButtonReleaseMask, &ev);
 	
 	changecursor(Normal);
 	return ev.xbutton.subwindow;
@@ -312,8 +305,7 @@ pick(void) {
 
 static void
 move(Window w, int sx, int sy) {
-	if(changecursor(Fleur))
-		return;
+	if(changecursor(Fleur)) return;
 
 	XWindowAttributes a;
 	if(!XGetWindowAttributes(dpy, w, &a)) { changecursor(Normal); return; }
@@ -349,7 +341,7 @@ takecol(char *str) {
 }
 
 static void
-center(Window window) {
+centerwin(Window window) {
 	XWindowAttributes attributes;
 	if(!XGetWindowAttributes(dpy, window, &attributes) 
 		|| !attributes.width || !attributes.height)
@@ -361,9 +353,8 @@ center(Window window) {
 }
 
 static void
-focus(Window window) {
-	if(window == focused || window == root || !window)
-		return;
+focuswin(Window window) {
+	if(window == focused || window == root || !window) return;
 
 	XSetWindowBorder(dpy, window, cfg.focusbordercol);
 	XSetWindowBorder(dpy, focused, cfg.bordercol);
@@ -371,9 +362,26 @@ focus(Window window) {
 	focused = window;
 }
 
+static void
+grabbuttons(Window w) {
+	XGrabButton(dpy, Button1, AnyModifier, w, True, ButtonPressMask 
+	| EnterWindowMask, GrabModeSync, GrabModeAsync, None, None);
+	XGrabButton(dpy, Button2, AnyModifier, w, True, ButtonPressMask
+	| EnterWindowMask, GrabModeSync, GrabModeAsync, None, None);
+	XGrabButton(dpy, Button3, AnyModifier, w, True, ButtonPressMask
+	| EnterWindowMask, GrabModeSync, GrabModeAsync, None, None);	
+}
+
+static void
+ungrabbuttons(Window w) {
+	XUngrabButton(dpy, Button1, AnyModifier, w);
+	XUngrabButton(dpy, Button2, AnyModifier, w);
+	XUngrabButton(dpy, Button3, AnyModifier, w);
+}
+
 static int
 changecursor(int type) {
-	static Cursor normal = 0, crosshair = 0, fleur = 0;
+	static Cursor normal = 0, crosshair = 0, fleur = 0, choice = 0;
 	if(!normal) {
 		normal = XCreateFontCursor(dpy, 68);
 		crosshair = XCreateFontCursor(dpy, 32);
@@ -384,18 +392,12 @@ changecursor(int type) {
 	if(type == Normal) {
 		XUngrabPointer(dpy, CurrentTime);
 		XAllowEvents(dpy, AsyncPointer, CurrentTime); 
-	} else if(type == Crosshair) {
+	} else if(type == Crosshair || type == Fleur) {
+		if(type == Crosshair) choice = crosshair; else choice = fleur; 
 		XAllowEvents(dpy, AsyncPointer, CurrentTime);
 		if(XGrabPointer(dpy, root, False,
 			ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-			GrabModeAsync, GrabModeAsync, None, crosshair, 
-			CurrentTime) != GrabSuccess)
-			return 1;
-	} else if(type == Fleur) {
-		XAllowEvents(dpy, AsyncPointer, CurrentTime);
-		if(XGrabPointer(dpy, root, False,
-			ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-			GrabModeAsync, GrabModeAsync, None, fleur, 
+			GrabModeAsync, GrabModeAsync, None, choice, 
 			CurrentTime) != GrabSuccess)
 			return 1;
 	}

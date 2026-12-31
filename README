@@ -6,17 +6,38 @@ Tine - Concatenation of tiny and nine get it haha
 Tine is a tiny (340 sloc) rio-esque window manager written in C ontop of Xlib. 
 It is controlled by X events and writing to the socket it opens at /tmp/tine.
 
-A "tinectl" script is provided. It depends on openBSD netcat.
+Tine tries to avoid implementing features like sloppy focus, click to raise, etc
+inside of the source code. Instead, you are expected to write brief shell
+scripts in order to implement these features. See 'EXAMPLES' for some examples
+of this.
+
+EXAMPLES :
+sloppy input - tinectl enter 'tinectl focus $(tinectl lastentered)'
+sloppy raise - tinectl enter 'tinectl raise $(tinectl lastentered)'
+click to focus - tinectl windowm1 'tinectl focus $(tinectl lastentered)'
+click to raise - tinectl windowm1 'tinectl raise $(tinectl lastentered)'
+rio-style border move - tinectl enterm1 'tinectl move $(tinectl lastentered)'
+
+DEPENDENCIES : 
+tine - Xlib, posix 
+tinectl - posix sh, openbsd netcat 
 
 CMDS :
 die - Kill tine.
 pick - The next clicked window will have it's window id returned.
 lastfocused - Returns the last focused window.
 lastentered - Returns the last entered window.
+lastraised - Returns the last raised window.
+enter ... - Specifies a shell script to be ran after the cursor enters a window.
 m1, m2, m3 ... - Specifies a shell script to be ran after the respective mouse
 button is clicked on the root window outside of picking or sweeping.
 enterm1, enterm2, enterm3 ... - Specifies a shell script to be ran after the
 respective mouse button is held while moving the cursor inside of a window.
+windowm1, windowm2, windowm3 ... - Specifies a shell script to be ran after the
+respective mouse button is clicked inside of a window.
+raise ... - Raises the specified window id to the top of the Z order.
+focus ... - Focuses the specified window id.
+center ... - Positions the specified window id to the center of the screen.
 kill ... - Kills the specified window id.
 sweep ... - Sweep rectangle and run a shell script after, e.g sweep urxvt.
 move ... - Move the given window.
@@ -30,12 +51,7 @@ to bordercol.
 sweepbgcol ... - Set the sweep box background color to hex. By default, it is
 equal to bordercol.
 borderwidth ... - Set border width to a positive denary int, e.g borderwidth 8.
-sloppyinput true/false - Setting it to true will make it so any window that is
-hovered over by the cursor will receive keyboard and mouse button inputs.
-sloppyraise true/false - Setting it to true will make it so any window that is
-hovered over by the cursor will be moved to the top.
-
 
 TODO :
- - Add michaelforney's swc backend
  - Allow more than 1 tine process
+ - Fix evil firefox bug
